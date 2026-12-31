@@ -2190,5 +2190,5 @@ make_miscellaneous_test_case(Suite *s) {
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_linear);
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_tree);
   tcase_add_test(tc_misc, test_misc_nested_element_false_positive);
-  tcase_add_test(tc_misc, test_misc_skipped_decl_wellformedness);
+  tcase_add_test__ifdef_xml_dtd(tc_misc, test_misc_skipped_decl_wellformedness);
 }
