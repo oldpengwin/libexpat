@@ -6335,16 +6335,16 @@ doProlog(XML_Parser parser, const ENCODING *enc, const char *s, const char *end,
       poolClear(&parser->m_tempPool);
       break;
     case XML_ROLE_DEFAULT_ATTRIBUTE_VALUE:
-    case XML_ROLE_FIXED_ATTRIBUTE_VALUE:
+    case XML_ROLE_FIXED_ATTRIBUTE_VALUE: {
+      const enum XML_Error result = storeAttributeValue(
+          parser, enc, parser->m_declAttributeIsCdata, s + enc->minBytesPerChar,
+          next - enc->minBytesPerChar, &dtd->pool, XML_ACCOUNT_NONE);
+      if (result) {
+        poolDiscard(&dtd->pool);
+        return result;
+      }
       if (dtd->keepProcessing) {
-        const XML_Char *attVal;
-        enum XML_Error result = storeAttributeValue(
-            parser, enc, parser->m_declAttributeIsCdata,
-            s + enc->minBytesPerChar, next - enc->minBytesPerChar, &dtd->pool,
-            XML_ACCOUNT_NONE);
-        if (result)
-          return result;
-        attVal = poolStart(&dtd->pool);
+        const XML_Char *attVal = poolStart(&dtd->pool);
         poolFinish(&dtd->pool);
         /* ID attributes aren't allowed to have a default */
         if (! defineAttribute(
@@ -6372,43 +6372,48 @@ doProlog(XML_Parser parser, const ENCODING *enc, const char *s, const char *end,
           poolClear(&parser->m_tempPool);
           handleDefault = XML_FALSE;
         }
+      } else {
+        poolDiscard(&dtd->pool);
       }
-      break;
+    } break;
     case XML_ROLE_ENTITY_VALUE:
-      if (dtd->keepProcessing) {
 #if XML_GE == 1
-        // This will store the given replacement text in
-        // parser->m_declEntity->textPtr.
-        const enum XML_Error result = callStoreEntityValue(
-            parser, enc, s + enc->minBytesPerChar, next - enc->minBytesPerChar,
-            XML_ACCOUNT_NONE);
-        if (result != XML_ERROR_NONE) {
-          poolDiscard(&dtd->entityValuePool);
-          return result;
+    {
+      // This will store the given replacement text in
+      // parser->m_declEntity->textPtr, or check well-formedness only when
+      // dtd->keepProcessing is false.
+      const enum XML_Error result
+          = callStoreEntityValue(parser, enc, s + enc->minBytesPerChar,
+                                 next - enc->minBytesPerChar, XML_ACCOUNT_NONE);
+      if (result != XML_ERROR_NONE) {
+        poolDiscard(&dtd->entityValuePool);
+        return result;
+      }
+      if (dtd->keepProcessing && parser->m_declEntity) {
+        const XML_Char *const valueStart = poolStart(&dtd->entityValuePool);
+        parser->m_declEntity->textPtr = valueStart;
+        parser->m_declEntity->textLen = poolLength(&dtd->entityValuePool);
+        parser->m_declEntity->scanPtr = valueStart;
+        poolFinish(&dtd->entityValuePool);
+        if (parser->m_entityDeclHandler) {
+          *eventEndPP = s;
+          // Check if follow-up cast to (int) would be truncating
+          if (parser->m_declEntity->textLen > INT_MAX)
+            return XML_ERROR_NO_MEMORY;
+          beforeHandler(parser);
+          parser->m_entityDeclHandler(
+              parser->m_handlerArg, parser->m_declEntity->name,
+              parser->m_declEntity->is_param, parser->m_declEntity->textPtr,
+              (int)parser->m_declEntity->textLen, parser->m_curBase, NULL, NULL,
+              NULL);
+          afterHandler(parser);
+          handleDefault = XML_FALSE;
         }
-        if (parser->m_declEntity) {
-          const XML_Char *const valueStart = poolStart(&dtd->entityValuePool);
-          parser->m_declEntity->textPtr = valueStart;
-          parser->m_declEntity->textLen = poolLength(&dtd->entityValuePool);
-          parser->m_declEntity->scanPtr = valueStart;
-          poolFinish(&dtd->entityValuePool);
-          if (parser->m_entityDeclHandler) {
-            *eventEndPP = s;
-            // Check if follow-up cast to (int) would be truncating
-            if (parser->m_declEntity->textLen > INT_MAX)
-              return XML_ERROR_NO_MEMORY;
-            beforeHandler(parser);
-            parser->m_entityDeclHandler(
-                parser->m_handlerArg, parser->m_declEntity->name,
-                parser->m_declEntity->is_param, parser->m_declEntity->textPtr,
-                (int)parser->m_declEntity->textLen, parser->m_curBase, NULL,
-                NULL, NULL);
-            afterHandler(parser);
-            handleDefault = XML_FALSE;
-          }
-        } else
-          poolDiscard(&dtd->entityValuePool);
+      } else
+        poolDiscard(&dtd->entityValuePool);
+    }
 #else
+      if (dtd->keepProcessing) {
         // This will store "&amp;entity123;" in parser->m_declEntity->textPtr
         // to end up as "&entity123;" in the handler.
         if (parser->m_declEntity != NULL) {
@@ -6432,9 +6437,9 @@ doProlog(XML_Parser parser, const ENCODING *enc, const char *s, const char *end,
             handleDefault = XML_FALSE;
           }
         }
-#endif
       }
-      break;
+#endif
+    break;
     case XML_ROLE_DOCTYPE_SYSTEM_ID:
 #ifdef XML_DTD
       parser->m_useForeignDTD = XML_FALSE;
@@ -8084,6 +8089,11 @@ storeEntityValue(XML_Parser parser, const ENCODING *enc,
     case XML_TOK_PARAM_ENTITY_REF:
 #  ifdef XML_DTD
       if (parser->m_isParamEntity || enc != parser->m_encoding) {
+        if (! dtd->keepProcessing) {
+          // Do not expand or resolve parameter entities inside skipped
+          // declarations after an unread parameter entity reference.
+          break;
+        }
         const XML_Char *name;
         ENTITY *entity;
         name = poolStoreString(&parser->m_tempPool, enc,

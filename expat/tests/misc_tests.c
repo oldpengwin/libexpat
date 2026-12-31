@@ -1997,6 +1997,137 @@ START_TEST(test_misc_nested_element_false_positive) {
 }
 END_TEST
 
+static void XMLCALL
+recordSkippedDeclCall(void *userData, const XML_Char *entityName,
+                      int is_parameter_entity, const XML_Char *value,
+                      int value_length, const XML_Char *base,
+                      const XML_Char *systemId, const XML_Char *publicId,
+                      const XML_Char *notationName) {
+  UNUSED_P(entityName);
+  UNUSED_P(is_parameter_entity);
+  UNUSED_P(value);
+  UNUSED_P(value_length);
+  UNUSED_P(base);
+  UNUSED_P(systemId);
+  UNUSED_P(publicId);
+  UNUSED_P(notationName);
+  (*(int *)userData)++;
+}
+
+static void XMLCALL
+recordSkippedAttlistCall(void *userData, const XML_Char *elname,
+                         const XML_Char *attname, const XML_Char *att_type,
+                         const XML_Char *dflt, int isrequired) {
+  UNUSED_P(elname);
+  UNUSED_P(attname);
+  UNUSED_P(att_type);
+  UNUSED_P(dflt);
+  UNUSED_P(isrequired);
+  (*(int *)userData)++;
+}
+
+#if XML_GE == 1 && defined(XML_DTD)
+static int XMLCALL
+feedSkippedDeclExtDtd(XML_Parser parser, const XML_Char *context,
+                      const XML_Char *base, const XML_Char *systemId,
+                      const XML_Char *publicId) {
+  UNUSED_P(base);
+  UNUSED_P(publicId);
+
+  const XML_Char ext[] = {ASCII_e, ASCII_x, ASCII_t, '\0'};
+  const XML_Char nope[] = {ASCII_n, ASCII_o, ASCII_p, ASCII_e, '\0'};
+  if (xcscmp(systemId, ext) != 0) {
+    assert_true(xcscmp(systemId, nope) != 0);
+    return XML_STATUS_OK;
+  }
+
+  XML_Parser subParser = XML_ExternalEntityParserCreate(parser, context, NULL);
+  assert_true(subParser != NULL);
+  const char *const dtdDoc = "<!ENTITY % e SYSTEM 'nope'>\n"
+                             "%q;\n"
+                             "<!ENTITY g '%e;'>\n";
+  const enum XML_Status status
+      = XML_Parse64(subParser, dtdDoc, strlen(dtdDoc), /*isFinal*/ XML_TRUE);
+  XML_ParserFree(subParser);
+  return status;
+}
+#endif
+
+START_TEST(test_misc_skipped_decl_wellformedness) {
+  if (g_chunkSize != 0)
+    return;
+
+  static const struct {
+    const char *doc;
+    enum XML_Error expectedError;
+    int requiresGe;
+  } cases[] = {
+      {"<!DOCTYPE a [%q;<!ENTITY e \"&#0;\">]><a/>", XML_ERROR_BAD_CHAR_REF, 1},
+      {"<!DOCTYPE a [%q;<!ENTITY % p \"&#0;\">]><a/>", XML_ERROR_BAD_CHAR_REF,
+       1},
+      {"<!DOCTYPE a [%q;<!ENTITY e \"&#xD800;\">]><a/>", XML_ERROR_BAD_CHAR_REF,
+       1},
+      {"<!DOCTYPE a [%q;<!ENTITY e \"%p;\">]><a/>", XML_ERROR_PARAM_ENTITY_REF,
+       1},
+      {"<!DOCTYPE a [%q;<!ENTITY e \"&undef;\">]><a/>", XML_ERROR_NONE, 0},
+      {"<!DOCTYPE d [%q;<!ATTLIST d a CDATA '<'>]><d/>",
+       XML_ERROR_INVALID_TOKEN, 0},
+      {"<!DOCTYPE d [%q;<!ATTLIST d a CDATA #FIXED '<'>]><d/>",
+       XML_ERROR_INVALID_TOKEN, 0},
+      {"<!DOCTYPE d [%q;<!ATTLIST d a CDATA \"&#0;\">]><d/>",
+       XML_ERROR_BAD_CHAR_REF, 0},
+      {"<!DOCTYPE d [%q;<!ATTLIST d a CDATA \"&#xD800;\">]><d/>",
+       XML_ERROR_BAD_CHAR_REF, 0},
+      {"<!DOCTYPE d [%q;<!ATTLIST d a CDATA \"&undef;\">]><d/>", XML_ERROR_NONE,
+       0},
+  };
+
+  const enum XML_ParamEntityParsing modes[] = {
+      XML_PARAM_ENTITY_PARSING_NEVER,
+      XML_PARAM_ENTITY_PARSING_ALWAYS,
+  };
+
+  for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); m++) {
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+#if XML_GE == 0
+      if (cases[i].requiresGe)
+        continue;
+#endif
+      XML_Parser parser = XML_ParserCreate(NULL);
+      int declCalls = 0;
+      XML_SetUserData(parser, &declCalls);
+      XML_SetParamEntityParsing(parser, modes[m]);
+      XML_SetEntityDeclHandler(parser, recordSkippedDeclCall);
+      XML_SetAttlistDeclHandler(parser, recordSkippedAttlistCall);
+
+      const enum XML_Status status
+          = XML_Parse64(parser, cases[i].doc, strlen(cases[i].doc),
+                        /*isFinal*/ XML_TRUE);
+      const enum XML_Error expectedError = cases[i].expectedError;
+      const enum XML_Status expectedStatus = (expectedError == XML_ERROR_NONE)
+                                                 ? XML_STATUS_OK
+                                                 : XML_STATUS_ERROR;
+      assert_true(status == expectedStatus);
+      assert_true(XML_GetErrorCode(parser) == expectedError);
+      assert_true(declCalls == 0);
+      XML_ParserFree(parser);
+    }
+  }
+
+#if XML_GE == 1 && defined(XML_DTD)
+  {
+    XML_Parser parser = XML_ParserCreate(NULL);
+    const char *const doc = "<!DOCTYPE a SYSTEM 'ext'><a/>";
+    XML_SetParamEntityParsing(parser, XML_PARAM_ENTITY_PARSING_ALWAYS);
+    XML_SetExternalEntityRefHandler(parser, feedSkippedDeclExtDtd);
+    assert_true(XML_Parse64(parser, doc, strlen(doc), /*isFinal*/ XML_TRUE)
+                == XML_STATUS_OK);
+    XML_ParserFree(parser);
+  }
+#endif
+}
+END_TEST
+
 void
 make_miscellaneous_test_case(Suite *s) {
   TCase *tc_misc = tcase_create("miscellaneous tests");
@@ -2059,4 +2190,5 @@ make_miscellaneous_test_case(Suite *s) {
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_linear);
   tcase_add_test(tc_misc, test_misc_shared_dtd_robustness_tree);
   tcase_add_test(tc_misc, test_misc_nested_element_false_positive);
+  tcase_add_test(tc_misc, test_misc_skipped_decl_wellformedness);
 }
